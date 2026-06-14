@@ -45,17 +45,40 @@
 ### AI 点评：强制反方表
 深度模式的 SYSTEM_PROMPT 强制要求大模型写 **3 条具体证伪条件**——「如果 X 发生了，论点就破了」。借鉴的是 Reddit/X 上「白毛股神」的 Serenity 供应链瓶颈方法论。
 
-## 🖼 截图
+## 🖼 截图预览
 
-> _TODO：放截图到 `docs/screenshots/`_
+![资产配置结果——大盘信号 + 三档仓位](docs/screenshots/04-allocation-result.png)
+*资产配置结果页：顶部大盘信号 banner（沪深 300 PE 分位 / 上证 RSI / 建议仓位系数），下方是浅/中/深三档仓位并列展示。*
 
-```
-docs/screenshots/
-    ├── allocation.png      # 资产配置页（三档仓位并列）
-    ├── diagnose.png        # 单股深度诊断
-    ├── pdf-report.png      # PDF 报告样例
-    └── mobile.png          # 手机端布局
-```
+<details>
+<summary><b>查看更多截图</b>（点开展开）</summary>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/01-allocation-input.png" alt="资产配置输入"/></td>
+    <td width="50%"><img src="docs/screenshots/03-diagnose-result.png" alt="单股诊股结果"/></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>资产配置页 · 输入</sub></td>
+    <td align="center"><sub>单股深度诊断（贵州茅台 600519）</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/05-allocation-schemes.png" alt="方案明细"/></td>
+    <td><img src="docs/screenshots/02-diagnose-input.png" alt="诊股输入"/></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>风险加权 &amp; 评分加权方案，含计算方法说明</sub></td>
+    <td align="center"><sub>诊股页 · 输入</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/06-mobile.jpg" alt="手机端" width="40%"/></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>手机端布局（同 WiFi 手机访问）</sub></td>
+  </tr>
+</table>
+
+</details>
 
 ## 🚀 快速开始
 

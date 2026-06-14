@@ -21,17 +21,40 @@
 - **Local-first** — runs on `127.0.0.1`, your watchlist never leaves your machine. Phone-on-same-WiFi access supported.
 - **Pretty PDF reports** — three-tier allocation table side-by-side, evidence badges, capital signal panel, catalyst timeline, institutional ratings + earnings trend + recent news for deep dives.
 
-## 🖼 Screenshots
+## 🖼 Preview
 
-> _TODO: drop screenshots into `docs/screenshots/` and reference them here._
+![Portfolio allocation result with three-tier sizing](docs/screenshots/04-allocation-result.png)
+*Portfolio allocation result — macro-signal banner (CSI 300 PE percentile / SSE RSI / position coefficient) on top, then the three-tier (shallow / medium / deep) position table side-by-side.*
 
-```
-docs/screenshots/
-    ├── allocation.png      # Portfolio allocation page (three-tier results)
-    ├── diagnose.png        # Single-stock deep diagnosis
-    ├── pdf-report.png      # PDF export sample
-    └── mobile.png          # Mobile-friendly layout
-```
+<details>
+<summary><b>More screenshots</b> (click to expand)</summary>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/01-allocation-input.png" alt="Allocation input"/></td>
+    <td width="50%"><img src="docs/screenshots/03-diagnose-result.png" alt="Single-stock diagnosis"/></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Allocation page — input</sub></td>
+    <td align="center"><sub>Single-stock deep diagnosis (Kweichow Moutai)</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/05-allocation-schemes.png" alt="Scheme details"/></td>
+    <td><img src="docs/screenshots/02-diagnose-input.png" alt="Diagnose input"/></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Risk-weighted &amp; score-weighted schemes, with computation method</sub></td>
+    <td align="center"><sub>Diagnose page — input</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/06-mobile.jpg" alt="Mobile" width="40%"/></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>Mobile layout (same-WiFi phone access)</sub></td>
+  </tr>
+</table>
+
+</details>
 
 ## 🚀 Quick Start
 
