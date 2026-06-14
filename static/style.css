@@ -818,7 +818,7 @@ body.results-shown .meta-banner {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
-/* 改成不透明白底，既不依赖背景又更清晰 */
+/* 结果展示后用不透明白底，免依赖背景模糊 */
 body.results-shown .diagnosis-card {
   background: #FFFFFF;
 }

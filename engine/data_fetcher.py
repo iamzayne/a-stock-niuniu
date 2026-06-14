@@ -1,5 +1,6 @@
 """
-AkShare 数据获取层。
+数据获取层（akshare + 多源直连）。
+
 每个外部调用都包在 try/except 中：失败时返回 None 并记录日志，
 调用方负责把 None 标注为"数据获取失败"，不允许残缺数据静默计分。
 """
@@ -32,8 +33,7 @@ def _safe_float(val) -> Optional[float]:
 def _akshare_call(func_name: str, **kwargs) -> Optional[pd.DataFrame]:
     """
     统一调用 akshare，失败返回 None。
-    日志降级为 INFO：akshare 失败通常会被上层多源 fallback 接住，
-    没有必要把它当 WARNING 显示。真正的 WARNING 由顶层 fetcher 在全军覆没时打出。
+    单次失败记 INFO；顶层 fetcher 在所有 fallback 都失败时才记 WARNING。
     """
     try:
         import akshare as ak
@@ -244,12 +244,12 @@ def hist_daily(code: str, days: int = 90) -> Optional[pd.DataFrame]:
     s_str = start.strftime("%Y%m%d")
     e_str = end.strftime("%Y%m%d")
 
-    # 主源：腾讯（Ashare 同款，稳定无限速）
+    # 主源：腾讯直连
     df = _hist_tencent(code, count=int(days * 1.5))
-    # 备 1：EastMoney（akshare 封装，含换手率）
+    # 备 1：EastMoney（含换手率）
     if df is None or df.empty:
         df = _hist_em(code, s_str, e_str)
-    # 备 2：Sina（akshare 封装）
+    # 备 2：Sina
     if df is None or df.empty:
         logger.info("EM hist_daily 失败 %s，降级 Sina", code)
         df = _hist_sina(code, s_str, e_str)
@@ -345,8 +345,7 @@ def get_roe_growth(code: str) -> dict:
         col_pro_g = _col(df, "净利润增长率", "净利润同比", "净利润增速")
         col_debt = _col(df, "资产负债率", "负债率")
 
-        # 关键修复：AkShare 这个接口返回的是 **升序**（旧的在前），
-        # 必须按日期降序排序后取 iloc[0]，否则会拿到 2022 年的过期数据。
+        # 此接口按日期升序返回（旧的在前），需强制降序后才能取最新报告期
         if col_date:
             df["_dt_parsed"] = pd.to_datetime(df[col_date], errors="coerce")
             df = df.sort_values("_dt_parsed", ascending=False).reset_index(drop=True)
@@ -380,18 +379,16 @@ def get_roe_growth(code: str) -> dict:
 
 
 # ─────────────────────────────────────────────
-# 主力资金流向（直连 EM push2his 源头接口，绕开 akshare 失败的封装）
-# 数据格式（klines 每行 csv）：
+# 主力资金流向（EM push2his 直连）
+# klines 每行 csv 格式：
 #   日期,主力净流入,小单净流入,中单净流入,大单净流入,超大单净流入,
 #   主力净占比,小单净占比,中单净占比,大单净占比,超大单净占比
-# 参考 adata 1nchaos/adata stock_capital_flow_east.py
 # ─────────────────────────────────────────────
 def _fund_flow_push2his(code: str, backoffs=(0, 3, 10)) -> Optional[dict]:
     """
     直连 EM push2his 主力资金日度。
-    backoffs: 每次尝试前等待秒数。默认 3 轮：立即 / 3s / 10s
+    backoffs: 每轮请求前等待秒数。默认 3 轮：立即 / 3s / 10s。
     总耗时上限 ~30s（含每次 10s timeout）。
-    给 EM 真喘息时间，比短间隔重试 10 次有效。
     """
     import httpx
     import time as _t
@@ -468,7 +465,7 @@ def _fund_flow_sina(code: str, retries: int = 1) -> Optional[dict]:
 
 
 def _fund_flow_akshare_fallback(code: str) -> dict:
-    """akshare 旧接口 fallback（虽然失败率高，但偶尔能成）。"""
+    """akshare stock_individual_fund_flow fallback。"""
     out = {"main_net": None, "super_net": None, "date": None, "error": None}
     market = detect_market(code)
     df = _akshare_call("stock_individual_fund_flow", stock=code, market=market)
@@ -491,10 +488,10 @@ def _fund_flow_akshare_fallback(code: str) -> dict:
 
 def get_fund_flow(code: str) -> dict:
     """
-    多源 fallback：Sina（最稳）→ EM push2his（adata 风格）→ AkShare 旧接口
+    多源 fallback：Sina → EM push2his → AkShare。
     任一成功立即返回；全部失败时回 error。
     """
-    # ── 主源：Sina ──（无 IP 限制问题，单次调用 < 1s）
+    # ── 主源：Sina ──（单次调用 < 1s）
     sina = _fund_flow_sina(code)
     if sina:
         logger.debug("fund_flow %s ← Sina", code)
@@ -569,10 +566,9 @@ def get_pledge(code: str) -> dict:
 
 # ─────────────────────────────────────────────
 # 北向资金持股
-# 注：单页接口 stock_hsgt_individual_em / hold_stock_em 均已坏（NoneType）。
-# 切到 stock_hsgt_individual_detail_em（按日期段查机构明细），近 30 天，
+# 接口：stock_hsgt_individual_detail_em（按日期段查机构明细），近 30 天，
 # 按日期聚合 sum 持股市值得当期总北向持仓。
-# 由于该接口单股 ~6s，使用 24h 内存缓存（北向数据天级别更新，足够）。
+# 单股 ~6s，使用 24h 内存缓存（北向数据天级别更新）。
 # ─────────────────────────────────────────────
 import threading as _threading
 _NORTHBOUND_CACHE: Dict[str, tuple] = {}    # code -> (ts, result_dict)
@@ -986,8 +982,8 @@ def get_industry_pe_compare(code: str, pe_current: Optional[float],
 
 # ─────────────────────────────────────────────
 # 商誉 / 净资产占比（EM emweb F10 资产负债表）
-# 关键：URL 大小写敏感！必须 ZcfzbAjaxNew (Z 大写)
-# 关键字段：GOODWILL（商誉）/ TOTAL_PARENT_EQUITY（归母净资产，不是 EQUITY_BALANCE）
+# 注意：URL 路径大小写敏感，必须 ZcfzbAjaxNew（Z 大写）才返回数据。
+# 净资产取 TOTAL_PARENT_EQUITY（归母），EQUITY_BALANCE 字段已废弃恒为 0。
 # ─────────────────────────────────────────────
 _GOODWILL_CACHE: Dict[str, tuple] = {}    # code -> (ts, dict)
 _GOODWILL_LOCK = _threading.Lock()

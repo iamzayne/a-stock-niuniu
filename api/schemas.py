@@ -57,7 +57,7 @@ class StockDiagnosis(BaseModel):
     vetoed: bool
     veto_reason: Optional[str]
     low_score_warning: bool
-    # Serenity 方法论新增字段（两种模式都返回）
+    # Serenity 方法论字段（两种模式都返回）
     catalysts: Optional[Dict[str, Any]] = None    # {items, counts, error}
     rating: Optional[Dict[str, Any]] = None       # {items, consensus, target_avg, ...}
     industry: Optional[Dict[str, Any]] = None     # {industry, chain_position, chain_label, ...}

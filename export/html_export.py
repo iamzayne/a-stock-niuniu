@@ -1,7 +1,8 @@
 """HTML 报告导出（也用作 WeasyPrint PDF 的输入）。
+
 顺序：
   1. 头部 + 概览
-  2. 三套仓位分配方案（用户优先看）
+  2. 三套仓位分配方案
   3. 每只股票的完整诊断（五维全展开 + AI 点评）
 """
 from typing import Dict, Any

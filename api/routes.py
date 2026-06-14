@@ -81,10 +81,10 @@ async def _run(fn, *args, timeout: float = 10.0, **kwargs):
 # ─────────────────────────────────────────────
 _FIELD_SEMAPHORES: Dict[str, asyncio.Semaphore] = {}
 _FIELD_LAST_CALL: Dict[str, float] = {}
-# 同一接口相邻调用最小间隔（秒）。fund_flow 实测必须 1s+ 才不被断连
+# 同一接口相邻调用最小间隔（秒），用以避免触发反爬断连
 _MIN_INTERVAL_PER_FIELD = {
-    "fund_flow":  1.2,   # 东方财富资金流：250ms 仍然每次都断
-    "hist":       0.6,   # EM 历史日线：常断连，给宽一点
+    "fund_flow":  1.2,
+    "hist":       0.6,
     "roe":        0.4,
     "pe_pb":      0.4,
     "margin":     0.4,
@@ -169,7 +169,7 @@ async def _diagnose_one(code: str, spot_info: dict) -> dict:
     spot_ok = bool(price)
 
     # 并发获取所有数据（每项 2 次重试 + 字段级缓存兜底）
-    # timeout 给得宽松一点，因为 AkShare 几个接口 (roe/north/hist) 实测常需 15s+
+    # timeout 给得宽松，因为 roe/north/hist 可能需要 15s+
     hist, pe_pb, roe_data, fund_flow, lhb_data, pledge_data, north_data, margin_data, catalysts, rating, industry, goodwill = await asyncio.gather(
         _run_with_retry_cache(code, "hist",       df.hist_daily,     code, timeout=18.0),
         _run_with_retry_cache(code, "pe_pb",      df.get_pe_pb,      code, timeout=14.0),
@@ -177,14 +177,14 @@ async def _diagnose_one(code: str, spot_info: dict) -> dict:
         _run_with_retry_cache(code, "fund_flow",  df.get_fund_flow,  code, timeout=15.0),
         _run_with_retry_cache(code, "lhb",        df.get_lhb,        code, timeout=6.0),
         _run_with_retry_cache(code, "pledge",     df.get_pledge,     code, timeout=6.0),
-        # 北向：切到 detail 接口，单股首次 ~6s，命中 24h 缓存后 ~10ms；重试 1 次足够
+        # 北向：单股首次 ~6s，命中 24h 缓存后 ~10ms
         _run_with_retry_cache(code, "northbound", df.get_northbound, code, timeout=15.0, retries=1),
         _run_with_retry_cache(code, "margin",     df.get_margin,     code, timeout=12.0),
-        # 催化剂事件（Serenity 方法论的时间维度）— 两种模式都拉，~600ms/股，便宜
+        # 催化剂事件（Serenity 方法论的时间维度）
         _run_with_retry_cache(code, "catalysts",  df.get_catalysts,  code, timeout=8.0, retries=1),
-        # 机构评级（含一致目标价）— 两种模式都拉，做研报覆盖度指标
+        # 机构评级（含一致目标价）— 用作研报覆盖度指标
         _run_with_retry_cache(code, "rating",     df.get_institute_rating, code, timeout=10.0, retries=1),
-        # 行业归属 + 产业链位置（EM emweb 接口能用，含 7 天缓存）
+        # 行业归属 + 产业链位置（EM emweb，7 天缓存）
         _run_with_retry_cache(code, "industry",   df.get_industry_info,    code, timeout=8.0, retries=1),
         # 商誉 / 净资产占比（EM emweb F10 资产负债表，7 天缓存）
         _run_with_retry_cache(code, "goodwill",   df.get_goodwill_ratio,   code, timeout=10.0, retries=1),
@@ -475,7 +475,7 @@ async def get_commentary(payload: dict):
 
 @router.get("/api/debug/last")
 async def debug_last():
-    """临时调试接口：查 _last_result 里 stocks 的 commentary 是否还在"""
+    """调试接口：查 _last_result 中各 stock 的 commentary 字段是否就位。"""
     if not _last_result:
         return {"empty": True}
     return {
