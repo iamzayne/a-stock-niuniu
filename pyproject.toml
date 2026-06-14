@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "niuniu"
+version = "1.0.0"
+description = "A 股牛牛 — 本地诊股 + 资产配置工具，多源直连 + 三层信号仓位 + Serenity 反方表方法论"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "PolyForm-Noncommercial-1.0.0" }
+authors = [{ name = "Zayne" }]
+keywords = ["a-stock", "stock", "quant", "finance", "fastapi", "akshare", "investment", "portfolio"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = [
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.29.0",
+    "akshare>=1.12.0",
+    "pandas>=2.0.0",
+    "numpy>=1.26.0",
+    "httpx>=0.27.0",
+    "openpyxl>=3.1.0",
+    "jinja2>=3.1.0",
+    "reportlab>=4.2.0",
+    "python-multipart>=0.0.9",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+pdf-weasy = ["weasyprint>=60.0"]
+dev = ["pytest>=7", "pytest-asyncio>=0.21"]
+
+[project.urls]
+Homepage = "https://github.com/iamzayne/a-stock-niuniu"
+Repository = "https://github.com/iamzayne/a-stock-niuniu"
+Issues = "https://github.com/iamzayne/a-stock-niuniu/issues"
+
+[project.scripts]
+niuniu = "cli:main"
+
+[tool.setuptools]
+py-modules = ["cli", "config", "main"]
+
+[tool.setuptools.packages.find]
+include = ["api*", "engine*", "export*"]
+exclude = ["tests*", ".cache*", "static*"]
+
+[tool.setuptools.package-data]
+"*" = ["static/*", "static/**/*"]

@@ -1,0 +1,128 @@
+# 🐂 A-Stock Niuniu
+
+> **A local-first A-share stock advisor: diagnose + portfolio allocation in your browser, no login, no upload.**
+> Pretty PDF reports, three-tier position sizing, evidence-graded indicators, AI commentary with a built-in falsification section.
+
+[English](./README.md) · [简体中文](./README.zh-CN.md)
+
+[![License: PolyForm-NC-1.0.0](https://img.shields.io/badge/License-PolyForm--NC--1.0.0-blue.svg)](./LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg)](https://fastapi.tiangolo.com/)
+
+---
+
+## ✨ Highlights
+
+- **Multi-source data, zero-API-key** — direct calls to Tencent kline / Sina money-flow / EM datacenter, bypassing `akshare`'s broken wrappers. Falls back across 3 sources per field.
+- **Three-tier position sizing** — every recommended portfolio shown at *shallow / medium / deep* research depth in parallel, with single-stock caps of 10% / 20% / 30%.
+- **Three signal layers** — macro (CSI 300 PE percentile × RSI) × micro (capital flow, catalysts, target upside) × research depth aggressiveness coefficient.
+- **Evidence-graded indicators** — every metric tagged `strong / medium / weak`, rendered as badges in both the web UI and the PDF.
+- **AI commentary with a falsification section** — deep mode prompts force the model to write 3 concrete invalidation conditions ("if X happens, your thesis is dead"). Inspired by the Serenity methodology.
+- **Local-first** — runs on `127.0.0.1`, your watchlist never leaves your machine. Phone-on-same-WiFi access supported.
+- **Pretty PDF reports** — three-tier allocation table side-by-side, evidence badges, capital signal panel, catalyst timeline, institutional ratings + earnings trend + recent news for deep dives.
+
+## 🖼 Screenshots
+
+> _TODO: drop screenshots into `docs/screenshots/` and reference them here._
+
+```
+docs/screenshots/
+    ├── allocation.png      # Portfolio allocation page (three-tier results)
+    ├── diagnose.png        # Single-stock deep diagnosis
+    ├── pdf-report.png      # PDF export sample
+    └── mobile.png          # Mobile-friendly layout
+```
+
+## 🚀 Quick Start
+
+```bash
+# 1. Clone
+git clone https://github.com/iamzayne/a-stock-niuniu.git
+cd a-stock-niuniu
+
+# 2. Install
+pip install -r requirements.txt
+# (or, with CLI entry point registered:)
+pip install -e .
+
+# 3. Configure your LLM key
+cp .env.example .env
+# Edit .env, fill in your DeepSeek / Moonshot / OpenAI key
+
+# 4. Launch
+python main.py            # or:  niuniu serve
+```
+
+Open `http://127.0.0.1:8000` in your browser. Phone on the same WiFi can access `http://<your-mac-ip>:8000`.
+
+> Heads-up: the first 15-30s after startup is a one-time background cache warm-up (stock names / pledge ratios / dragon-tiger list, ~9,000 records combined). The UI is usable immediately; some indicators just back-fill as warm-up completes.
+
+## 💻 CLI
+
+```bash
+niuniu serve                                       # Start web service
+niuniu diagnose 600519 --pdf maotai.pdf            # Diagnose one stock, export PDF
+niuniu allocate --budget 100000 --codes 600519,000001,300750 --pdf plan.pdf
+niuniu version
+```
+
+## 🧠 What's it actually doing?
+
+Five-dimension scoring + three-layer position model:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│ Score (★ 0-5) = weighted avg of 5 dimensions                │
+│   ├── Fundamentals   (ROE, revenue growth, valuation)       │
+│   ├── Capital flow   (main capital netflow, northbound)     │
+│   ├── Technicals     (RSI, turnover, 60d std)               │
+│   ├── Risk           (pledge, goodwill, ST flags)           │
+│   └── Liquidity      (avg daily turnover, circ. mkt cap)    │
+└─────────────────────────────────────────────────────────────┘
+            ↓
+┌─────────────────────────────────────────────────────────────┐
+│ Position = base × stock_signal × market_coef × depth_coef   │
+│   then clamp to per-stock cap by research depth tier        │
+└─────────────────────────────────────────────────────────────┘
+```
+
+See [README.zh-CN.md](./README.zh-CN.md) for the full design doc (the project documentation lives in Chinese).
+
+## 📦 Data Sources
+
+| Field | Primary | Fallback 1 | Fallback 2 |
+|-------|---------|------------|------------|
+| K-line | Tencent `web.ifzq.gtimg.cn` | EM `stock_zh_a_hist` | Sina daily |
+| Main capital flow | Sina `MoneyFlow.ssi_ssfx_flzjtj` | EM `push2his` | akshare |
+| Spot / name | Sina `sinajs` (batch) | EM bid-ask | — |
+| ROE / financials | akshare `stock_financial_analysis_indicator` | — | — |
+| Industry PE | CNINFO via akshare | — | — |
+| Catalysts (announcements) | EM `np-anotice-stock` | — | — |
+| Goodwill ratio | EM F10 `ZcfzbAjaxNew` | — | — |
+
+All sources are public market data. No login, no API key required (except your own LLM key for AI commentary).
+
+## ⚠️ Disclaimer
+
+This tool produces **quantitative references based on public market data**. It is **not investment advice**. Indicator accuracy and timeliness are not guaranteed. **All decisions and outcomes are entirely your own responsibility.**
+
+The author does not hold positions in any stock based on output from this tool while developing it. Use at your own risk.
+
+## 📜 License — Free for Personal Use, Commercial Requires Authorization
+
+This project is licensed under **[PolyForm Noncommercial 1.0.0](./LICENSE)**:
+
+- ✅ **Free** for personal use, hobby projects, research, education, and non-profit organizations
+- ❌ **Commercial use requires separate authorization** (includes internal corporate use, providing services to third parties, repackaging into a paid product, SaaS deployment)
+
+To inquire about a commercial license, open an issue prefixed with `[Commercial License]`.
+
+## 🙏 Credits
+
+- Methodology inspiration: the "Serenity supply-chain bottleneck" investment approach (community-shared on Reddit/X).
+- Data libraries: [akshare](https://github.com/akfamily/akshare), and direct calls to Tencent / Sina / EastMoney public endpoints.
+- AI commentary: any OpenAI-compatible LLM (DeepSeek / Moonshot / OpenAI / Qwen).
+
+## 🤝 Contributing
+
+Issues and PRs welcome. For non-trivial changes, open an issue first to discuss. Please don't submit changes that add tracking, ads, or anything that breaks the local-first guarantee.

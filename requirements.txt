@@ -1,0 +1,12 @@
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+akshare>=1.12.0
+pandas>=2.0.0
+numpy>=1.26.0
+httpx>=0.27.0
+openpyxl>=3.1.0
+jinja2>=3.1.0
+reportlab>=4.2.0
+python-multipart>=0.0.9
+python-dotenv>=1.0.0
+# 可选：weasyprint>=60.0  (macOS 上常装不上，PDF 已默认走 reportlab)

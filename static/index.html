@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A股诊断系统</title>
+<link rel="stylesheet" href="/static/style.css">
+<!-- GSAP Core + ScrollTo plugin -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollToPlugin.min.js"></script>
+<script>
+  gsap.registerPlugin(ScrollToPlugin);
+</script>
+</head>
+
+<body>
+<!-- ── 动态光晕背景（参考 OpenAI Prism 风格） ── -->
+<div class="bg-orbs" aria-hidden="true">
+  <span class="orb orb-1"></span>
+  <span class="orb orb-2"></span>
+  <span class="orb orb-3"></span>
+  <span class="orb orb-4"></span>
+  <span class="orb-grain"></span>
+</div>
+
+<!-- ── Navigation ── -->
+<nav class="nav">
+  <a class="nav-brand" href="/">
+    <span class="nav-logo">
+      <!-- 卡通小牛头 -->
+      <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" width="34" height="34">
+        <!-- 角 (左) -->
+        <ellipse cx="15" cy="14" rx="3.5" ry="6" fill="#F0DBB5" stroke="#A6875A" stroke-width="1.4" transform="rotate(-35 15 14)"/>
+        <!-- 角 (右) -->
+        <ellipse cx="49" cy="14" rx="3.5" ry="6" fill="#F0DBB5" stroke="#A6875A" stroke-width="1.4" transform="rotate(35 49 14)"/>
+        <!-- 耳朵外圈 -->
+        <ellipse cx="9"  cy="28" rx="6.5" ry="9" fill="#FFFFFF" stroke="#2D2D3A" stroke-width="2" transform="rotate(-25 9 28)"/>
+        <ellipse cx="55" cy="28" rx="6.5" ry="9" fill="#FFFFFF" stroke="#2D2D3A" stroke-width="2" transform="rotate(25 55 28)"/>
+        <!-- 耳朵内 -->
+        <ellipse cx="9"  cy="28" rx="3.2" ry="6" fill="#FFB5C5" transform="rotate(-25 9 28)"/>
+        <ellipse cx="55" cy="28" rx="3.2" ry="6" fill="#FFB5C5" transform="rotate(25 55 28)"/>
+        <!-- 脸 -->
+        <ellipse cx="32" cy="36" rx="18" ry="17" fill="#FFFFFF" stroke="#2D2D3A" stroke-width="2"/>
+        <!-- 黑斑 -->
+        <ellipse cx="20" cy="28" rx="5.5" ry="4" fill="#2D2D3A" transform="rotate(-18 20 28)"/>
+        <ellipse cx="46" cy="24" rx="3"  ry="2.2" fill="#2D2D3A" transform="rotate(15 46 24)"/>
+        <!-- 眼睛 -->
+        <ellipse cx="24" cy="36" rx="2.4" ry="3.2" fill="#2D2D3A"/>
+        <ellipse cx="40" cy="36" rx="2.4" ry="3.2" fill="#2D2D3A"/>
+        <circle cx="25" cy="35" r="1"   fill="#FFFFFF"/>
+        <circle cx="41" cy="35" r="1"   fill="#FFFFFF"/>
+        <!-- 鼻嘴部 -->
+        <ellipse cx="32" cy="46" rx="11" ry="7.5" fill="#FFC9D2" stroke="#E89AA5" stroke-width="1.2"/>
+        <ellipse cx="27.5" cy="46" rx="1.3" ry="1.9" fill="#2D2D3A"/>
+        <ellipse cx="36.5" cy="46" rx="1.3" ry="1.9" fill="#2D2D3A"/>
+        <!-- 微笑 -->
+        <path d="M27 52 Q32 55 37 52" stroke="#2D2D3A" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+      </svg>
+    </span>
+    <span class="nav-title">A股牛牛</span>
+  </a>
+  <div class="nav-tabs">
+    <a class="nav-tab active" href="#/allocation" data-view="allocation">资产配置</a>
+    <a class="nav-tab"        href="#/diagnose"   data-view="diagnose">诊股</a>
+  </div>
+  <div class="nav-spacer"></div>
+</nav>
+
+<main class="page">
+
+  <!-- ── Hero ── -->
+  <header class="hero">
+    <h1 class="hero-title">A股<em>牛牛</em></h1>
+    <p class="hero-sub" id="hero-sub">五维量化评分 · 三套仓位方案 · AI 客观点评 · 全部本地运算</p>
+  </header>
+
+  <!-- ── 资产配置视图 ── -->
+  <div class="input-card view-card" id="view-allocation">
+
+    <!-- 总资金 -->
+    <div class="field-block">
+      <label class="field-label" for="capital-input">总资金（元）</label>
+      <input id="capital-input"
+             class="capital-input"
+             type="text"
+             inputmode="numeric"
+             placeholder="如 1,000,000"
+             autocomplete="off">
+    </div>
+
+    <!-- 股票代码 -->
+    <div class="field-block">
+      <div class="stocks-label-row">
+        <label class="field-label">股票代码（6 位数字）</label>
+        <button class="add-stock-btn" id="add-stock-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          添加
+        </button>
+      </div>
+      <div class="stock-rows" id="stock-rows">
+        <div class="stock-row">
+          <input class="stock-input" type="text"
+            placeholder="如 600519"
+            maxlength="6"
+            oninput="this.value=this.value.replace(/[^0-9]/g,'')">
+          <button class="remove-btn" aria-label="删除" onclick="removeStockRow(this)">−</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="form-actions">
+      <button class="diagnose-btn" id="diagnose-btn">
+        开始配置
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="margin-left:6px">
+          <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
+        </svg>
+      </button>
+      <span class="hint-text">按 Enter 快速提交 · 五维评分 + 三套仓位方案</span>
+    </div>
+  </div>
+
+  <!-- ── 诊股视图（单股深度，无资金）── -->
+  <div class="input-card view-card is-hidden" id="view-diagnose">
+    <div class="field-block">
+      <label class="field-label" for="single-stock-input">股票代码（6 位数字）</label>
+      <input id="single-stock-input"
+             class="capital-input"
+             type="text"
+             placeholder="如 600519"
+             maxlength="6"
+             autocomplete="off"
+             oninput="this.value=this.value.replace(/[^0-9]/g,'')">
+    </div>
+    <div class="form-actions">
+      <button class="diagnose-btn" id="diagnose-only-btn">
+        深度诊断
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="margin-left:6px">
+          <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
+        </svg>
+      </button>
+      <span class="hint-text">单股深度评分 · 行业对比 · 财报趋势 · 新闻情绪</span>
+    </div>
+  </div>
+
+  <!-- ── Error message ── -->
+  <div id="error-msg" style="display:none;color:var(--fail);background:var(--fail-bg);
+    padding:10px 16px;border-radius:8px;font-size:13px;margin-bottom:16px;"></div>
+
+  <!-- ── Loading State ── -->
+  <div id="loading-state" style="display:none">
+    <div class="loading-state">
+      <div class="loading-spinner"></div>
+      <div class="loading-text">正在获取数据并诊断...</div>
+      <div class="loading-sub">AkShare 数据抓取 + 五维评分 + AI点评生成，请稍候</div>
+    </div>
+  </div>
+
+  <!-- ── Results Section ── -->
+  <div id="results-section" style="display:none"></div>
+
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
