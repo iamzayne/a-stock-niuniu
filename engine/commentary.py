@@ -219,3 +219,108 @@ async def batch_commentary(stocks: list) -> Dict[str, str]:
             continue
         out[r["code"]] = r["commentary"]
     return out
+
+
+# ─────────────────────────────────────────────
+# 复盘看板 · 一句话总结
+# ─────────────────────────────────────────────
+SYSTEM_PROMPT_REVIEW = (
+    "你是 A 股盘后复盘助手。基于用户提供的大盘 / 板块 / 北向 / 涨停连板 / 龙虎榜 / 用户持仓异动等数据，"
+    "用 110-160 字中文输出客观摘要 + 1 条偏启发性的提醒。"
+    "硬性要求："
+    "①只描述客观事实和合理推理，不推荐买卖（绝不能写「买入」「卖出」「建议持有」「建议加仓」「建议减仓」等任何决策语句）；"
+    "②可以用「需关注 X 风险」「板块 Y 走弱」「主力短期承压」这种偏启发的语气；"
+    "③重点是用户的持仓/自选项中跑赢/跑输板块的表现，以及大盘整体情绪温度；"
+    "④禁用嵌套双引号——用 「」 中文引号代替；"
+    "⑤**输出纯文本，不要 markdown 加粗、不要小标题、不要 emoji**；不要重复罗列数字，要做提炼；"
+    "⑥结尾不要写「以上分析仅供参考」之类的免责，外层已加。"
+)
+
+
+def _fmt_pct(v):
+    if v is None:
+        return "—"
+    sign = "+" if v > 0 else ("−" if v < 0 else "")
+    return f"{sign}{abs(v):.2f}%"
+
+
+def _build_review_prompt(payload: Dict[str, Any]) -> str:
+    """把 dashboard payload 组装成简洁 prompt。"""
+    parts = [f"今日复盘数据（{payload.get('trading_date') or '今日'}）："]
+
+    idx = payload.get("indices") or []
+    if idx:
+        idx_str = " / ".join(f"{x['name']} {_fmt_pct(x.get('change_pct'))}" for x in idx)
+        parts.append(f"大盘：{idx_str}")
+
+    b = payload.get("breadth") or {}
+    if b:
+        parts.append(
+            f"涨跌：上 {b.get('up','—')} / 跌 {b.get('down','—')} / "
+            f"涨停 {b.get('limit_up','—')} / 跌停 {b.get('limit_down','—')} / "
+            f"活跃度 {b.get('activity','—')}"
+        )
+
+    zt = payload.get("zt_pool") or {}
+    zb = payload.get("zb_pool") or {}
+    emo_parts = []
+    if zt.get("max_streak") is not None:
+        emo_parts.append(f"最高连板 {zt['max_streak']} 板")
+    if zb.get("count") is not None:
+        rate = zb.get("blow_rate")
+        emo_parts.append(
+            f"炸板 {zb['count']} 只" + (f"(率 {rate:.1f}%)" if rate is not None else "")
+        )
+    if emo_parts:
+        parts.append("情绪:" + " · ".join(emo_parts))
+
+    n = payload.get("north_flow") or {}
+    if n.get("total_net") is not None:
+        parts.append(
+            f"北向:合计 {n['total_net']:+.2f} 亿"
+            f"(沪 {n.get('shgt_net',0):+.2f} / 深 {n.get('szgt_net',0):+.2f})"
+        )
+
+    sec = payload.get("sectors") or {}
+    if sec.get("top_up"):
+        ups = " · ".join(f"{x['name']}{_fmt_pct(x.get('change_pct'))}" for x in sec["top_up"][:3])
+        parts.append(f"涨幅板块：{ups}")
+    if sec.get("top_down"):
+        downs = " · ".join(f"{x['name']}{_fmt_pct(x.get('change_pct'))}" for x in sec["top_down"][:3])
+        parts.append(f"跌幅板块：{downs}")
+
+    lhb = payload.get("lhb") or {}
+    if lhb.get("top"):
+        lhb_str = " · ".join(
+            f"{x['name']}(净买 {(x.get('net_buy') or 0)/1e8:+.1f}亿)"
+            for x in lhb["top"][:3]
+        )
+        parts.append(f"龙虎榜热点：{lhb_str}")
+
+    mv = payload.get("my_movers") or {}
+    movers = mv.get("items") or []
+    if movers:
+        my_str = " · ".join(
+            f"{m.get('name') or m['code']}({m.get('industry','')} {_fmt_pct(m.get('change_pct'))}"
+            + (",持仓" if m.get("is_held") else ",自选")
+            + ")"
+            for m in movers
+        )
+        parts.append(f"你的关注：{my_str}")
+    else:
+        parts.append("你的关注：尚未添加自选/持仓")
+
+    parts.append("请按系统提示，输出 110-160 字客观摘要 + 1 条偏启发性提醒。")
+    return "\n".join(parts)
+
+
+async def generate_review_summary(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """给复盘 payload 生成一句话总结。返回 {summary, error}。"""
+    try:
+        prompt = _build_review_prompt(payload)
+        text = await _call_llm(prompt, SYSTEM_PROMPT_REVIEW, max_tokens=600)
+        text = text.replace("**", "").replace("__", "").strip()
+        return {"summary": text, "error": None}
+    except Exception as e:
+        logger.warning("review summary 生成失败: %s", str(e)[:120])
+        return {"summary": "", "error": str(e)[:200]}

@@ -57,7 +57,7 @@ class StockDiagnosis(BaseModel):
     vetoed: bool
     veto_reason: Optional[str]
     low_score_warning: bool
-    # Serenity 方法论字段（两种模式都返回）
+    # 催化剂 / 研报 / 产业链 / 商誉 — 两种模式都返回
     catalysts: Optional[Dict[str, Any]] = None    # {items, counts, error}
     rating: Optional[Dict[str, Any]] = None       # {items, consensus, target_avg, ...}
     industry: Optional[Dict[str, Any]] = None     # {industry, chain_position, chain_label, ...}
@@ -112,3 +112,122 @@ class DiagnoseResponse(BaseModel):
     vetoed_count: int
     stocks: List[StockDiagnosis]
     allocation: Optional[AllocationResult] = None   # 无资金时为 None
+
+
+# ─────────────────────────────────────────────
+# 持仓 / 自选股
+# ─────────────────────────────────────────────
+class HoldingAdd(BaseModel):
+    code: str
+    type: str   # 'watchlist' or 'portfolio'
+    cost_price: Optional[float] = None
+    shares: Optional[int] = None
+    notes: Optional[str] = None              # 看好它什么
+    sell_conditions: Optional[str] = None    # 什么情况清仓
+    target_price: Optional[float] = None     # 目标价
+    target_pct: Optional[float] = None       # 目标涨幅 %
+
+    @field_validator("code")
+    @classmethod
+    def _code_non_empty(cls, v):
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("股票代码不能为空")
+        return v
+
+    @field_validator("type")
+    @classmethod
+    def _type_valid(cls, v):
+        if v not in ("watchlist", "portfolio"):
+            raise ValueError("type 必须是 watchlist 或 portfolio")
+        return v
+
+
+class HoldingUpdate(BaseModel):
+    cost_price: Optional[float] = None
+    shares: Optional[int] = None
+    notes: Optional[str] = None
+    sell_conditions: Optional[str] = None
+    target_price: Optional[float] = None
+    target_pct: Optional[float] = None
+
+
+class TradeRequest(BaseModel):
+    code: str
+    action: str   # 'buy' or 'sell'
+    price: float
+    shares: int
+
+    @field_validator("code")
+    @classmethod
+    def _code_non_empty(cls, v):
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("股票代码不能为空")
+        return v
+
+    @field_validator("action")
+    @classmethod
+    def _action_valid(cls, v):
+        if v not in ("buy", "sell"):
+            raise ValueError("action 必须是 buy 或 sell")
+        return v
+
+    @field_validator("price")
+    @classmethod
+    def _price_positive(cls, v):
+        if v <= 0:
+            raise ValueError("价格必须大于 0")
+        return v
+
+    @field_validator("shares")
+    @classmethod
+    def _shares_positive(cls, v):
+        if v <= 0:
+            raise ValueError("股数必须大于 0")
+        return v
+
+
+# ─────────────────────────────────────────────
+# 交易流水（手动补录历史用）
+# 注意：和 TradeRequest 的差别 —
+#   TradeRequest 走 /api/my/trade，**会**改 holdings
+#   TransactionAdd 走 /api/my/transactions，**只**插入流水，要用户显式点"从流水重算"才同步
+# ─────────────────────────────────────────────
+class TransactionAdd(BaseModel):
+    code: str
+    action: str   # 'buy' or 'sell'
+    price: float
+    shares: int
+    trade_date: Optional[str] = None   # YYYY-MM-DD，留空 = 今天
+    fee: Optional[float] = 0.0
+    notes: Optional[str] = None
+
+    @field_validator("code")
+    @classmethod
+    def _code_non_empty(cls, v):
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("股票代码不能为空")
+        return v
+
+    @field_validator("action")
+    @classmethod
+    def _action_valid(cls, v):
+        if v not in ("buy", "sell"):
+            raise ValueError("action 必须是 buy 或 sell")
+        return v
+
+    @field_validator("price")
+    @classmethod
+    def _price_positive(cls, v):
+        if v <= 0:
+            raise ValueError("价格必须大于 0")
+        return v
+
+    @field_validator("shares")
+    @classmethod
+    def _shares_positive(cls, v):
+        if v <= 0:
+            raise ValueError("股数必须大于 0")
+        return v
