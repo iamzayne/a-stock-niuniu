@@ -1,4 +1,5 @@
-"""HTML 报告导出（也用作 WeasyPrint PDF 的输入）。
+"""
+HTML 报告导出（也用作 WeasyPrint PDF 的输入）。
 
 顺序：
   1. 头部 + 概览

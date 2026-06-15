@@ -1,6 +1,5 @@
 """
-数据获取层（akshare + 多源直连）。
-
+AkShare 数据获取层。
 每个外部调用都包在 try/except 中：失败时返回 None 并记录日志，
 调用方负责把 None 标注为"数据获取失败"，不允许残缺数据静默计分。
 """
@@ -33,7 +32,8 @@ def _safe_float(val) -> Optional[float]:
 def _akshare_call(func_name: str, **kwargs) -> Optional[pd.DataFrame]:
     """
     统一调用 akshare，失败返回 None。
-    单次失败记 INFO；顶层 fetcher 在所有 fallback 都失败时才记 WARNING。
+    日志降级为 INFO：akshare 失败通常会被上层多源 fallback 接住，
+    没有必要把它当 WARNING 显示。真正的 WARNING 由顶层 fetcher 在全军覆没时打出。
     """
     try:
         import akshare as ak
@@ -93,13 +93,15 @@ def _sina_batch_spot(codes: List[str]) -> Dict[str, dict]:
             price = _safe_float(parts[3])
             if not price:
                 continue
+            prev_close = _safe_float(parts[2]) if len(parts) > 2 else None
             result[code] = {
-                "price":    price,
-                "name":     parts[0] or code,
-                "circ_cap": None,                     # Sina 不返回，留给 pe_pb/value_em 接口
-                "amount":   _safe_float(parts[9]) if len(parts) > 9 else None,  # 当日成交额（流动性可用）
-                "date":     parts[30] if len(parts) > 30 and parts[30] else datetime.now().strftime("%Y-%m-%d"),
-                "error":    None,
+                "price":      price,
+                "name":       parts[0] or code,
+                "prev_close": prev_close,
+                "circ_cap":   None,                     # Sina 不返回，留给 pe_pb/value_em 接口
+                "amount":     _safe_float(parts[9]) if len(parts) > 9 else None,  # 当日成交额
+                "date":       parts[30] if len(parts) > 30 and parts[30] else datetime.now().strftime("%Y-%m-%d"),
+                "error":      None,
             }
     except Exception as e:
         logger.info("Sina batch_spot 失败: %s", str(e)[:120])
@@ -177,7 +179,7 @@ def _hist_em(code: str, start: str, end: str) -> Optional[pd.DataFrame]:
 
 
 def _hist_sina(code: str, start: str, end: str) -> Optional[pd.DataFrame]:
-    """新浪源（akshare 封装；columns 为英文，turnover 是小数 0.0040 需乘 100）"""
+    """新浪源。columns 为英文，turnover 是小数（0.0040 表示 0.4%），需乘 100。"""
     market = detect_market(code)
     if market == "bj":
         return None   # Sina 不覆盖北交所
@@ -196,7 +198,7 @@ def _hist_sina(code: str, start: str, end: str) -> Optional[pd.DataFrame]:
 
 
 def _hist_tencent(code: str, count: int = 180) -> Optional[pd.DataFrame]:
-    """腾讯日线直连（Ashare 同款 URL）。比 akshare 任何接口都稳，无频率限制。"""
+    """腾讯日线直连。无频率限制。"""
     import httpx, json
     market = detect_market(code)
     if market == "bj":
@@ -345,7 +347,7 @@ def get_roe_growth(code: str) -> dict:
         col_pro_g = _col(df, "净利润增长率", "净利润同比", "净利润增速")
         col_debt = _col(df, "资产负债率", "负债率")
 
-        # 此接口按日期升序返回（旧的在前），需强制降序后才能取最新报告期
+        # 此接口按日期升序返回（旧的在前），需强制降序后才能取最新报告期。
         if col_date:
             df["_dt_parsed"] = pd.to_datetime(df[col_date], errors="coerce")
             df = df.sort_values("_dt_parsed", ascending=False).reset_index(drop=True)
@@ -387,8 +389,9 @@ def get_roe_growth(code: str) -> dict:
 def _fund_flow_push2his(code: str, backoffs=(0, 3, 10)) -> Optional[dict]:
     """
     直连 EM push2his 主力资金日度。
-    backoffs: 每轮请求前等待秒数。默认 3 轮：立即 / 3s / 10s。
+    backoffs: 每次尝试前等待秒数。默认 3 轮：立即 / 3s / 10s
     总耗时上限 ~30s（含每次 10s timeout）。
+    给 EM 真喘息时间，比短间隔重试 10 次有效。
     """
     import httpx
     import time as _t
@@ -465,7 +468,7 @@ def _fund_flow_sina(code: str, retries: int = 1) -> Optional[dict]:
 
 
 def _fund_flow_akshare_fallback(code: str) -> dict:
-    """akshare stock_individual_fund_flow fallback。"""
+    """akshare 旧接口 fallback（虽然失败率高，但偶尔能成）。"""
     out = {"main_net": None, "super_net": None, "date": None, "error": None}
     market = detect_market(code)
     df = _akshare_call("stock_individual_fund_flow", stock=code, market=market)
@@ -566,9 +569,10 @@ def get_pledge(code: str) -> dict:
 
 # ─────────────────────────────────────────────
 # 北向资金持股
-# 接口：stock_hsgt_individual_detail_em（按日期段查机构明细），近 30 天，
+# 注：单页接口 stock_hsgt_individual_em / hold_stock_em 均已坏（NoneType）。
+# 切到 stock_hsgt_individual_detail_em（按日期段查机构明细），近 30 天，
 # 按日期聚合 sum 持股市值得当期总北向持仓。
-# 单股 ~6s，使用 24h 内存缓存（北向数据天级别更新）。
+# 由于该接口单股 ~6s，使用 24h 内存缓存（北向数据天级别更新，足够）。
 # ─────────────────────────────────────────────
 import threading as _threading
 _NORTHBOUND_CACHE: Dict[str, tuple] = {}    # code -> (ts, result_dict)
@@ -982,8 +986,8 @@ def get_industry_pe_compare(code: str, pe_current: Optional[float],
 
 # ─────────────────────────────────────────────
 # 商誉 / 净资产占比（EM emweb F10 资产负债表）
-# 注意：URL 路径大小写敏感，必须 ZcfzbAjaxNew（Z 大写）才返回数据。
-# 净资产取 TOTAL_PARENT_EQUITY（归母），EQUITY_BALANCE 字段已废弃恒为 0。
+# URL 大小写敏感：必须 ZcfzbAjaxNew（Z 大写），小写返回空。
+# 字段：GOODWILL（商誉）/ TOTAL_PARENT_EQUITY（归母净资产，注意不是 EQUITY_BALANCE）
 # ─────────────────────────────────────────────
 _GOODWILL_CACHE: Dict[str, tuple] = {}    # code -> (ts, dict)
 _GOODWILL_LOCK = _threading.Lock()
@@ -1072,9 +1076,9 @@ def get_goodwill_ratio(code: str) -> dict:
 
 
 # ─────────────────────────────────────────────
-# 行业归属 + 产业链位置（学自 Serenity 方法论）
-# 数据源：EM emweb F10 CompanySurvey（datacenter 系列接口不限速）
-# 返回 {industry, business_scope, chain_position} 含 24h 内存缓存
+# 行业归属 + 产业链位置
+# 数据源：EM emweb F10 CompanySurvey
+# 返回 {industry, business_scope, chain_position}，含 24h 内存缓存
 # ─────────────────────────────────────────────
 import threading as _ind_threading
 _INDUSTRY_CACHE: Dict[str, tuple] = {}    # code -> (ts, dict)
@@ -1118,6 +1122,26 @@ def _classify_chain_position(industry: str) -> str:
     return "unknown"
 
 
+def _detect_fund_type(code: str) -> Optional[str]:
+    """ETF / LOF / 封基 识别。返回类型名（如 "ETF"），否则 None。"""
+    c = str(code).zfill(6)
+    # 沪市基金
+    if c[:3] in {"510", "511", "512", "513", "515", "516", "518"}:
+        return "ETF"
+    if c.startswith("588"):
+        return "ETF"            # 科创板 ETF
+    if c.startswith("501"):
+        return "LOF"
+    # 深市基金
+    if c.startswith("159"):
+        return "ETF"
+    if c[:3] in {"160", "161", "162", "163", "164", "166", "167", "168", "169"}:
+        return "LOF"
+    if c[:3] in {"184", "500"}:
+        return "封基"
+    return None
+
+
 def get_industry_info(code: str) -> dict:
     """
     返回 {industry, business_scope, chain_position, chain_label, error}
@@ -1127,6 +1151,20 @@ def get_industry_info(code: str) -> dict:
         cached = _INDUSTRY_CACHE.get(code)
         if cached and (datetime.now().timestamp() - cached[0]) < _INDUSTRY_TTL:
             return cached[1]
+
+    # 早期识别：ETF / LOF / 封基 没有传统行业概念
+    fund_type = _detect_fund_type(code)
+    if fund_type:
+        out = {
+            "industry": fund_type,
+            "business_scope": None,
+            "chain_position": "fund",
+            "chain_label": "基金/ETF",
+            "error": None,
+        }
+        with _INDUSTRY_LOCK:
+            _INDUSTRY_CACHE[code] = (datetime.now().timestamp(), out)
+        return out
 
     out = {
         "industry": None,
@@ -1170,11 +1208,10 @@ def get_industry_info(code: str) -> dict:
 
 
 # ─────────────────────────────────────────────
-# 催化剂事件（学自 Serenity 方法论的"催化剂"维度）
-# 数据源：EM 个股公告页 JSON 接口（直连，~600ms）
-# 用于深度模式上下文，识别近 30 天的重大事件
+# 催化剂事件（近 30 天）
+# 数据源：EM 个股公告 JSON 接口（直连）
+# 用于深度模式上下文，按关键词分类公告类型
 # ─────────────────────────────────────────────
-# 公告类型分类规则：关键词命中即标为催化剂
 _CATALYST_KEYWORDS = {
     "earnings":   ["业绩预告", "业绩快报", "年度报告", "季度报告", "中期报告"],
     "shareholding": ["增持", "减持", "回购", "股份变动"],

@@ -1,23 +1,53 @@
 """
-API 路由：
-  POST /api/diagnose     — 主诊断接口
-  GET  /api/export/html  — 导出 HTML 报告
-  GET  /api/export/excel — 导出 Excel 报告
-  GET  /api/export/pdf   — 导出 PDF 报告
+API 路由。
+
+诊股 / 导出：
+  POST /api/diagnose                  — 主诊断接口（支持多股 + 仓位）
+  POST /api/commentary                — 异步 AI 点评（portfolio 或 deep 模式）
+  GET  /api/diag/kline                — 诊股结果页 OHLCV
+  GET  /api/export/{html,excel,pdf}   — 报告导出
+
+我的（持仓 / 自选）：
+  GET    /api/my/list                 — 列表（type=watchlist|portfolio）
+  POST   /api/my/add                  — 新增
+  PATCH  /api/my/{id}                 — 修改
+  DELETE /api/my/{id}                 — 删除
+  GET    /api/my/spot                 — 现价批量拉取
+  POST   /api/my/trade                — 买卖（自动更新成本 + 写流水）
+  POST   /api/my/enrich_industries    — 后台补板块
+  GET    /api/my/risks                — 五类暴雷前兆扫描
+
+交易流水：
+  GET    /api/my/transactions         — 列表
+  POST   /api/my/transactions         — 新增
+  DELETE /api/my/transactions/{tx_id} — 删除
+  POST   /api/my/transactions/recalc  — 从流水重算 holdings
+
+复盘：
+  GET    /api/dashboard               — 当日复盘 payload
+  GET    /api/dashboard/dates         — 历史快照日期列表
+  POST   /api/dashboard/{date}/ai     — AI 一句话总结
+
+筛选 / 分享：
+  GET    /api/screener/strategies     — 8 套策略元数据
+  POST   /api/screener/apply          — 应用策略
+  POST   /api/share                   — 生成分享 token
 """
 import asyncio
 import time
 import logging
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Tuple
+from typing import Dict, Any, Tuple, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
-from api.schemas import DiagnoseRequest, DiagnoseResponse
+from api.schemas import DiagnoseRequest, DiagnoseResponse, HoldingAdd, HoldingUpdate, TradeRequest, TransactionAdd
 from engine import data_fetcher as df
 from engine import diagnostics as diag
+from engine import holdings
+from engine import transactions as txns
 from engine.allocation import calc_weights, SCHEME_META, stock_signal_multiplier
 from engine.market_signal import get_market_signal
 from engine.cost_calc import build_buy_list
@@ -81,10 +111,10 @@ async def _run(fn, *args, timeout: float = 10.0, **kwargs):
 # ─────────────────────────────────────────────
 _FIELD_SEMAPHORES: Dict[str, asyncio.Semaphore] = {}
 _FIELD_LAST_CALL: Dict[str, float] = {}
-# 同一接口相邻调用最小间隔（秒），用以避免触发反爬断连
+# 同一接口相邻调用最小间隔（秒）。fund_flow / hist 接口需要 1s+ 间隔避免被断连。
 _MIN_INTERVAL_PER_FIELD = {
-    "fund_flow":  1.2,
-    "hist":       0.6,
+    "fund_flow":  1.2,   # 东方财富资金流
+    "hist":       0.6,   # EM 历史日线
     "roe":        0.4,
     "pe_pb":      0.4,
     "margin":     0.4,
@@ -168,8 +198,8 @@ async def _diagnose_one(code: str, spot_info: dict) -> dict:
         name = (await asyncio.to_thread(cache.get_name, code)) or code
     spot_ok = bool(price)
 
-    # 并发获取所有数据（每项 2 次重试 + 字段级缓存兜底）
-    # timeout 给得宽松，因为 roe/north/hist 可能需要 15s+
+    # 并发获取所有数据（每项 2 次重试 + 字段级缓存兜底）。
+    # roe / north / hist 等接口偶尔 > 15s，故 timeout 给得宽松。
     hist, pe_pb, roe_data, fund_flow, lhb_data, pledge_data, north_data, margin_data, catalysts, rating, industry, goodwill = await asyncio.gather(
         _run_with_retry_cache(code, "hist",       df.hist_daily,     code, timeout=18.0),
         _run_with_retry_cache(code, "pe_pb",      df.get_pe_pb,      code, timeout=14.0),
@@ -177,14 +207,14 @@ async def _diagnose_one(code: str, spot_info: dict) -> dict:
         _run_with_retry_cache(code, "fund_flow",  df.get_fund_flow,  code, timeout=15.0),
         _run_with_retry_cache(code, "lhb",        df.get_lhb,        code, timeout=6.0),
         _run_with_retry_cache(code, "pledge",     df.get_pledge,     code, timeout=6.0),
-        # 北向：单股首次 ~6s，命中 24h 缓存后 ~10ms
+        # 北向：切到 detail 接口，单股首次 ~6s，命中 24h 缓存后 ~10ms；重试 1 次足够
         _run_with_retry_cache(code, "northbound", df.get_northbound, code, timeout=15.0, retries=1),
         _run_with_retry_cache(code, "margin",     df.get_margin,     code, timeout=12.0),
-        # 催化剂事件（Serenity 方法论的时间维度）
+        # 催化剂事件（Serenity 方法论的时间维度）— 两种模式都拉，~600ms/股，便宜
         _run_with_retry_cache(code, "catalysts",  df.get_catalysts,  code, timeout=8.0, retries=1),
-        # 机构评级（含一致目标价）— 用作研报覆盖度指标
+        # 机构评级（含一致目标价）— 两种模式都拉，做研报覆盖度指标
         _run_with_retry_cache(code, "rating",     df.get_institute_rating, code, timeout=10.0, retries=1),
-        # 行业归属 + 产业链位置（EM emweb，7 天缓存）
+        # 行业归属 + 产业链位置（EM emweb 接口能用，含 7 天缓存）
         _run_with_retry_cache(code, "industry",   df.get_industry_info,    code, timeout=8.0, retries=1),
         # 商誉 / 净资产占比（EM emweb F10 资产负债表，7 天缓存）
         _run_with_retry_cache(code, "goodwill",   df.get_goodwill_ratio,   code, timeout=10.0, retries=1),
@@ -257,6 +287,35 @@ async def _diagnose_one(code: str, spot_info: dict) -> dict:
         "fetch_error": info.get("error") if not spot_ok else None,
     }
 
+
+
+@router.get("/api/diag/kline")
+async def get_diag_kline(code: str, days: int = 120):
+    """诊股结果页的完整日 K：返回 OHLCV + 前端算 MA。"""
+    code = (code or "").strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="缺少 code")
+    loop = asyncio.get_event_loop()
+    kdf = await loop.run_in_executor(_executor, lambda: df.hist_daily(code, days=days))
+    if kdf is None or kdf.empty:
+        return {"code": code, "items": [], "error": "K 线数据不可用"}
+
+    items = []
+    for _, row in kdf.iterrows():
+        d = row["date"]
+        date_str = d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else str(d)[:10]
+        try:
+            items.append({
+                "time":   date_str,
+                "open":   float(row["open"])   if row.get("open")   is not None else None,
+                "high":   float(row["high"])   if row.get("high")   is not None else None,
+                "low":    float(row["low"])    if row.get("low")    is not None else None,
+                "close":  float(row["close"])  if row.get("close")  is not None else None,
+                "volume": float(row["volume"]) if row.get("volume") is not None else 0.0,
+            })
+        except (TypeError, ValueError):
+            continue
+    return {"code": code, "items": items}
 
 
 @router.post("/api/diagnose", response_model=DiagnoseResponse)
@@ -475,7 +534,7 @@ async def get_commentary(payload: dict):
 
 @router.get("/api/debug/last")
 async def debug_last():
-    """调试接口：查 _last_result 中各 stock 的 commentary 字段是否就位。"""
+    """临时调试接口：查 _last_result 里 stocks 的 commentary 是否还在"""
     if not _last_result:
         return {"empty": True}
     return {
@@ -536,3 +595,524 @@ async def export_pdf():
     from export.pdf_export import render_pdf
     path = render_pdf(_last_result)
     return FileResponse(path, media_type="application/pdf", filename=_export_filename("pdf"))
+
+
+# ─────────────────────────────────────────────
+# 持仓 / 自选股 API
+# ─────────────────────────────────────────────
+@router.get("/api/my/list")
+async def my_list(type: Optional[str] = None):
+    """列出所有持仓/自选；type 留空返回全部。"""
+    try:
+        items = holdings.list_all(type)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/api/my/add")
+async def my_add(payload: HoldingAdd):
+    """添加或更新（同 code+type upsert）。"""
+    try:
+        item = holdings.add(
+            code=payload.code,
+            type_=payload.type,
+            cost_price=payload.cost_price,
+            shares=payload.shares,
+            notes=payload.notes,
+            sell_conditions=payload.sell_conditions,
+            target_price=payload.target_price,
+            target_pct=payload.target_pct,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "item": item}
+
+
+@router.patch("/api/my/{item_id}")
+async def my_update(item_id: int, payload: HoldingUpdate):
+    """修改 notes / cost_price / shares 等字段。"""
+    fields = {k: v for k, v in payload.model_dump().items() if v is not None}
+    item = holdings.update(item_id, **fields)
+    if not item:
+        raise HTTPException(status_code=404, detail="未找到记录")
+    return {"ok": True, "item": item}
+
+
+@router.delete("/api/my/{item_id}")
+async def my_remove(item_id: int):
+    if not holdings.remove(item_id):
+        raise HTTPException(status_code=404, detail="未找到记录")
+    return {"ok": True}
+
+
+@router.get("/api/my/spot")
+async def my_spot(codes: str = ""):
+    """
+    批量取持仓/自选的现价 + 昨收 + 今日涨跌。
+    入参 codes: 逗号分隔的 6 位代码，如 600519,000858
+    顺手把 spot 里的 name 持久化到 holdings 表（名称周更不变，下次免拉）
+    """
+    codes_list = [c.strip() for c in codes.split(",") if c.strip()]
+    if not codes_list:
+        return {"items": {}}
+
+    loop = asyncio.get_event_loop()
+    spot = await loop.run_in_executor(_executor, lambda: df.batch_spot(codes_list))
+
+    # 持久化名称（已有非空 name 的不覆盖）
+    name_map = {code: (s.get("name") or "") for code, s in spot.items() if s.get("name")}
+    if name_map:
+        holdings.set_names_batch(name_map)
+
+    out: Dict[str, Any] = {}
+    for code in codes_list:
+        s = spot.get(code) or {}
+        price = s.get("price")
+        prev  = s.get("prev_close")
+        amount = s.get("amount")    # 当日成交额；0 = 没成交（停牌）
+        is_halted = (
+            (amount is not None and amount == 0) or
+            (price is not None and price == 0)
+        )
+        if is_halted and prev:
+            price = prev    # 停牌用昨收作为显示价
+        change_pct = None
+        change_abs = None
+        if not is_halted and price is not None and prev:
+            change_abs = price - prev
+            change_pct = (change_abs / prev) * 100 if prev else None
+        out[code] = {
+            "name":       s.get("name"),
+            "price":      price,
+            "prev_close": prev,
+            "change":     change_abs,
+            "change_pct": change_pct,
+            "amount":     amount,
+            "date":       s.get("date"),
+            "is_halted":  is_halted,
+        }
+    return {"items": out}
+
+
+@router.post("/api/my/trade")
+async def my_trade(payload: TradeRequest):
+    """
+    买入 / 卖出。
+    买入：加权平均成本合并到 portfolio（无持仓则新建，可继承 watchlist 的 notes）
+    卖出：从 portfolio 扣减；清仓则删除并返回 realized_pnl
+    """
+    try:
+        if payload.action == "buy":
+            item = holdings.buy(payload.code, payload.price, payload.shares)
+            return {"ok": True, "action": "buy", "item": item}
+        else:
+            result = holdings.sell(payload.code, payload.price, payload.shares)
+            return {
+                "ok": True,
+                "action": "sell",
+                "closed": result["closed"],
+                "realized_pnl": result["realized_pnl"],
+                "item": result["item"],
+            }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ─────────────────────────────────────────────
+# 交易流水（事实层）
+#   GET    /api/my/transactions?code=X   — 拉该 code 的全部流水（按 trade_date asc）
+#   POST   /api/my/transactions          — 补录历史交易（只插流水，不动 holdings）
+#   DELETE /api/my/transactions/{id}     — 删一笔流水（修正录错）
+#   POST   /api/my/transactions/recalc?code=X — 重放流水覆盖 holdings 的成本/持股/已实现
+# ─────────────────────────────────────────────
+@router.get("/api/my/transactions")
+async def my_tx_list(code: str = ""):
+    items = txns.list_for(code)
+    # 同步带个 replay 状态出来，便于前端预览"重算后会变成什么"
+    state = txns.replay(code) if code else None
+    return {"items": items, "count": len(items), "replay": state}
+
+
+@router.post("/api/my/transactions")
+async def my_tx_add(payload: TransactionAdd):
+    try:
+        item = txns.record(
+            code=payload.code,
+            action=payload.action,
+            price=payload.price,
+            shares=payload.shares,
+            fee=payload.fee or 0.0,
+            notes=payload.notes,
+            trade_date=payload.trade_date,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "item": item}
+
+
+@router.delete("/api/my/transactions/{tx_id}")
+async def my_tx_remove(tx_id: int):
+    if not txns.remove(tx_id):
+        raise HTTPException(status_code=404, detail="未找到流水")
+    return {"ok": True}
+
+
+@router.post("/api/my/transactions/recalc")
+async def my_tx_recalc(code: str = ""):
+    code = (code or "").strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="缺少 code")
+    try:
+        result = holdings.apply_replay(code)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, **result}
+
+
+@router.post("/api/my/enrich_industries")
+async def my_enrich_industries():
+    """
+    给「我的」里 industry 还是 NULL 的代码批量补板块。
+    每只票 ~500ms（EM emweb F10，7 天缓存），并发上限 5。
+    返回：{updated: int, items: {code: industry}}
+    """
+    missing = holdings.codes_missing_industry()
+    if not missing:
+        return {"updated": 0, "items": {}}
+
+    sem = asyncio.Semaphore(5)
+    loop = asyncio.get_event_loop()
+
+    async def fetch_one(code: str):
+        async with sem:
+            try:
+                info = await loop.run_in_executor(
+                    _executor, lambda: df.get_industry_info(code))
+                industry = (info or {}).get("industry")
+                if industry:
+                    holdings.set_industry(code, industry)
+                return code, industry
+            except Exception as e:
+                logger.info("enrich industry %s 失败: %s", code, str(e)[:80])
+                return code, None
+
+    results = await asyncio.gather(*[fetch_one(c) for c in missing])
+    items = {c: ind for c, ind in results if ind}
+    return {"updated": len(items), "items": items}
+
+
+# ═══════════════════════════════════════════════════════════
+# 复盘看板
+# ═══════════════════════════════════════════════════════════
+from engine import dashboard as dash
+from engine import snapshots
+
+
+def _build_my_movers() -> Dict[str, Any]:
+    """
+    我的自选/持仓今日异动：
+    所有 watchlist + portfolio 的代码合并去重 → 拉现价 → 包成列表。
+    """
+    items = holdings.list_all()           # 全部
+    # 过滤 ETF / LOF / 封基 — 它们是被动指数/篮子，没有"个股异动"语义
+    items = [it for it in items if not df._detect_fund_type(it["code"])]
+    codes = list(dict.fromkeys(it["code"] for it in items))    # 去重保序
+    if not codes:
+        return {"items": [], "as_of": dash.trading_date_for_anchor()}
+
+    spot = df.batch_spot(codes)
+    # 按 code 聚合 holdings 信息（同代码取 portfolio > watchlist）
+    by_code: Dict[str, Dict[str, Any]] = {}
+    for it in items:
+        cur = by_code.get(it["code"])
+        if cur is None:
+            by_code[it["code"]] = it
+        elif it["type"] == "portfolio":
+            by_code[it["code"]] = it    # portfolio 覆盖 watchlist
+
+    movers = []
+    for code in codes:
+        s = spot.get(code) or {}
+        h = by_code[code]
+        price = s.get("price")
+        prev  = s.get("prev_close")
+        chg_pct = None
+        if price is not None and prev:
+            chg_pct = (price - prev) / prev * 100
+        movers.append({
+            "code":       code,
+            "name":       s.get("name") or "",
+            "price":      price,
+            "change_pct": chg_pct,
+            "industry":   h.get("industry"),
+            "is_held":    h["type"] == "portfolio",
+            "cost_price": h.get("cost_price"),
+            "shares":     h.get("shares"),
+        })
+    return {"items": movers, "as_of": dash.trading_date_for_anchor()}
+
+
+@router.get("/api/dashboard")
+async def get_dashboard(date: Optional[str] = None, force: bool = False):
+    """
+    取某日复盘。date 为 None → 取最近一个交易日。
+    缓存策略：
+      - 已有当日 snapshot 且 updated_at >= 锚点 → 直接返回（force=False 时）
+      - 否则现拉 + 写入 + 返回
+    """
+    target_date = date or dash.trading_date_for_anchor()
+    snap = snapshots.get(target_date)
+    fresh_required = force or not snap or dash.should_refetch(snap["updated_at"])
+
+    # 只有「最新交易日」才允许重拉；历史日期一律读缓存
+    is_latest = (target_date == dash.trading_date_for_anchor())
+    if not is_latest:
+        if not snap:
+            raise HTTPException(status_code=404, detail=f"未找到 {target_date} 的复盘历史")
+        return _format_response(snap, fetched_now=False)
+
+    if fresh_required:
+        loop = asyncio.get_event_loop()
+        payload = await loop.run_in_executor(_executor, lambda: dash.build_payload())
+        # 加 我的异动
+        movers = await loop.run_in_executor(_executor, _build_my_movers)
+        payload["my_movers"] = movers
+        # 落盘
+        snapshots.upsert(target_date, payload)
+        # 清理旧记录
+        snapshots.cleanup_old(keep_days=30)
+        snap = snapshots.get(target_date)
+        return _format_response(snap, fetched_now=True)
+
+    return _format_response(snap, fetched_now=False)
+
+
+def _format_response(snap: Dict[str, Any], fetched_now: bool) -> Dict[str, Any]:
+    return {
+        "date":        snap["date"],
+        "payload":     snap["payload"],
+        "ai_summary":  snap["ai_summary"],
+        "fetched_now": fetched_now,
+        "created_at":  snap["created_at"],
+        "updated_at":  snap["updated_at"],
+    }
+
+
+@router.get("/api/dashboard/dates")
+async def list_dashboard_dates():
+    """列出最近 30 天有快照的日期（包含当前未生成的最新交易日，前端可点击触发）。"""
+    cached = snapshots.list_dates(limit=30)
+    latest = dash.trading_date_for_anchor()
+    # 把最新交易日插到最前（即使还没写盘也允许选）
+    if latest not in cached:
+        cached = [latest] + cached
+    return {"dates": cached}
+
+
+@router.post("/api/dashboard/{date}/ai")
+async def generate_dashboard_ai(date: str, force: bool = False):
+    """
+    给某日复盘生成 AI 一句话总结（DeepSeek）。
+    已生成且 force=False → 直接返回缓存
+    否则调用 LLM + 写盘
+    """
+    snap = snapshots.get(date)
+    if not snap:
+        raise HTTPException(status_code=404, detail=f"未找到 {date} 复盘")
+
+    if snap.get("ai_summary") and not force:
+        return {"summary": snap["ai_summary"], "cached": True}
+
+    from engine.commentary import generate_review_summary
+    result = await generate_review_summary(snap["payload"])
+    if result.get("summary"):
+        snapshots.set_ai_summary(date, result["summary"])
+    return {
+        "summary": result.get("summary") or "",
+        "error":   result.get("error"),
+        "cached":  False,
+    }
+
+
+from engine import risk_inbox
+
+
+@router.get("/api/my/risks")
+async def get_my_risks(force: bool = False):
+    """扫描自选/持仓股的近期暴雷前兆（解禁 / 业绩预告 / 大股东减持）"""
+    codes = list({*holdings.codes_of("watchlist"), *holdings.codes_of("portfolio")})
+    if not codes:
+        return {
+            "summary": {"total": 0, "by_kind": {"release": 0, "forecast": 0, "reduction": 0}},
+            "items": [],
+            "generated_at": datetime.now().strftime("%Y-%m-%d"),
+        }
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(
+        _executor, lambda: risk_inbox.scan_my_risks(codes, force=force)
+    )
+
+
+# ═══════════════════════════════════════════════════════════
+# 价值观筛选器
+# ═══════════════════════════════════════════════════════════
+from engine import screener
+
+
+@router.get("/api/screener/strategies")
+async def list_screener_strategies():
+    return {"strategies": screener.list_strategies()}
+
+
+@router.post("/api/screener/apply")
+async def apply_screener_strategy(payload: dict):
+    sid = (payload or {}).get("strategy_id")
+    if not sid:
+        raise HTTPException(status_code=400, detail="缺少 strategy_id")
+    loop = asyncio.get_event_loop()
+    result = await loop.run_in_executor(_executor, lambda: screener.apply_strategy(sid))
+    if "error" in result:
+        raise HTTPException(status_code=404, detail=result["error"])
+    return result
+
+
+@router.get("/api/my/forecasts")
+async def get_my_forecasts():
+    """返回自选/持仓股的最新业绩预告（含正面和负面）"""
+    codes = set([*holdings.codes_of("watchlist"), *holdings.codes_of("portfolio")])
+    if not codes:
+        return {"items": {}, "generated_at": datetime.now().strftime("%Y-%m-%d")}
+
+    loop = asyncio.get_event_loop()
+    all_forecasts = await loop.run_in_executor(
+        _executor, lambda: risk_inbox.fetch_all_forecasts()
+    )
+    by_code = {f["code"]: f for f in all_forecasts}
+    items = {code: by_code[code] for code in codes if code in by_code}
+    return {
+        "items":        items,
+        "generated_at": datetime.now().strftime("%Y-%m-%d"),
+    }
+
+
+@router.get("/api/my/holders")
+async def get_my_holders():
+    """返回自选/持仓股的最新股东户数变化。并发上限 5，当日缓存"""
+    codes = list({*holdings.codes_of("watchlist"), *holdings.codes_of("portfolio")})
+    if not codes:
+        return {"items": {}}
+
+    sem = asyncio.Semaphore(5)
+    loop = asyncio.get_event_loop()
+
+    async def fetch_one(code: str):
+        async with sem:
+            try:
+                data = await loop.run_in_executor(
+                    _executor, lambda: risk_inbox.get_holders_change(code))
+                return code, data
+            except Exception as e:
+                logger.info("get_my_holders %s 失败: %s", code, str(e)[:60])
+                return code, None
+
+    results = await asyncio.gather(*[fetch_one(c) for c in codes])
+    items = {code: data for code, data in results if data}
+    return {"items": items}
+
+
+# ═══════════════════════════════════════════════════════════
+# 可分享报告链接（隐金额）
+# ═══════════════════════════════════════════════════════════
+from engine import share as share_mod
+
+
+@router.post("/api/share")
+async def create_share_link():
+    """
+    用上次诊断结果（_last_result）生成可分享链接，金额自动隐去。
+    返回 {token, url} — 用户复制 URL 后发给朋友即可
+    """
+    if not _last_result:
+        raise HTTPException(status_code=404, detail="请先执行诊断")
+    loop = asyncio.get_event_loop()
+    token = await loop.run_in_executor(
+        _executor, lambda: share_mod.create_share(_last_result)
+    )
+    return {"token": token, "url": f"/share/{token}"}
+
+
+@router.get("/share/{token}", response_class=HTMLResponse)
+async def view_shared_report(token: str):
+    """渲染已隐金额的报告页（自包含 HTML）"""
+    rec = share_mod.get_share(token)
+    if not rec:
+        return HTMLResponse(
+            "<html><body style='font-family:system-ui;padding:60px;text-align:center'>"
+            "<h2 style='color:#6B7280'>该分享已过期或不存在</h2>"
+            "<p style='color:#9CA3AF'>本工具生成的分享链接保留 30 天</p>"
+            "</body></html>",
+            status_code=404
+        )
+    from export.html_export import render_html
+    try:
+        html = render_html(rec["payload"])
+        # 给 HTML 头部加分享标记
+        banner = (
+            '<div style="background:#FFF7EF;border-bottom:1px solid #F3D9C0;padding:12px 24px;'
+            'font-size:13px;color:#7A5A41;text-align:center">'
+            f'<strong>A 股牛牛 · 已分享报告</strong>  · token <code style="color:#EA580C">{token}</code>'
+            ' · 金额信息已自动隐去 · 仅供参考不构成投资建议'
+            '</div>'
+        )
+        # 尝试在 <body 后插入
+        if "<body" in html:
+            html = html.replace("<body>", "<body>" + banner, 1)
+        else:
+            html = banner + html
+        return HTMLResponse(html)
+    except Exception as e:
+        logger.warning("分享渲染失败: %s", str(e)[:120])
+        return HTMLResponse(f"<h1>报告渲染失败</h1><pre>{e}</pre>", status_code=500)
+
+
+@router.get("/api/my/kline")
+async def get_my_kline(codes: str = "", days: int = 30):
+    """
+    批量取代码的 N 日收盘价序列（用于「我的」页 sparkline）
+    返回 { code: [{time:'YYYY-MM-DD', value: 收盘价}, ...] }
+    并发上限 5，腾讯直连日线
+    """
+    codes_list = [c.strip() for c in codes.split(",") if c.strip()]
+    if not codes_list:
+        return {"items": {}}
+
+    sem = asyncio.Semaphore(5)
+    loop = asyncio.get_event_loop()
+
+    async def fetch_one(code: str):
+        async with sem:
+            try:
+                hist = await loop.run_in_executor(
+                    _executor, lambda: df.hist_daily(code, days=days))
+                if hist is None or hist.empty:
+                    return code, []
+                data = []
+                for _, r in hist.iterrows():
+                    date_val = r["date"]
+                    if hasattr(date_val, "strftime"):
+                        date_str = date_val.strftime("%Y-%m-%d")
+                    else:
+                        date_str = str(date_val)[:10]
+                    try:
+                        close_v = float(r["close"])
+                    except (ValueError, TypeError):
+                        continue
+                    data.append({"time": date_str, "value": close_v})
+                return code, data
+            except Exception as e:
+                logger.info("kline %s 失败: %s", code, str(e)[:60])
+                return code, []
+
+    results = await asyncio.gather(*[fetch_one(c) for c in codes_list])
+    return {"items": {code: data for code, data in results}}
