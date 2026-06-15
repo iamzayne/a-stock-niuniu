@@ -1,7 +1,7 @@
 # 🐂 A-Stock Niuniu
 
-> **A local-first A-share stock advisor: diagnose + portfolio allocation in your browser, no login, no upload.**
-> Pretty PDF reports, three-tier position sizing, evidence-graded indicators, AI commentary with a built-in falsification section.
+> **A local-first A-share daily driver: diagnose, portfolio management, post-close review, and value-driven screening — all in your browser, no login, no upload.**
+> 5 functional pages, three-tier position sizing, 4 technical indicators (RSI/MACD/KDJ/BOLL), 5-category risk inbox, AI commentary with a built-in falsification section, pretty PDF reports.
 
 [English](./README.md) · [简体中文](./README.zh-CN.md)
 
@@ -11,13 +11,27 @@
 
 ---
 
+## 📊 5 functional pages
+
+| Tab | Purpose | Core capabilities |
+|-----|---------|-------------------|
+| **Allocation** | Build a multi-stock portfolio | 5-dimension scoring + three-tier position sizing + AI portfolio commentary + PDF report |
+| **Diagnose** | Deep-dive single stocks (1-5 concurrent) | 5-dimension deep scoring + **full kline (candles + MAs + volume) + RSI/MACD/KDJ/BOLL sub-chart tabs** + AI three-paragraph falsification commentary |
+| **My** | Portfolio + watchlist daily driver | Weighted-avg cost, ghost-record liquidation, 30-day sparklines, **transaction log + replay**, 5-category risk inbox, sector chips |
+| **Review** | Post-close one-liner | Indices + breadth + sectors + capital flow + LHB + your-watchlist movers + **AI one-liner**, 30-day history snapshots |
+| **Screener** | Value-driven strategies | 8 preset strategies (earnings-growth accelerator / LHB institutional buy / earnings-warning trap / big-seal limit-up / etc.), sub-second response |
+
+Every page does **field-level error reporting** — when a data source fails, a tooltip badge tells you exactly which one and why; never silent.
+
 ## ✨ Highlights
 
-- **Multi-source data, zero-API-key** — direct calls to Tencent kline / Sina money-flow / EM datacenter, bypassing `akshare`'s broken wrappers. Falls back across 3 sources per field.
+- **Multi-source data, zero-API-key** — direct calls to Tencent kline / Sina money-flow / EM datacenter, with 3-tier fallback per field.
 - **Three-tier position sizing** — every recommended portfolio shown at *shallow / medium / deep* research depth in parallel, with single-stock caps of 10% / 20% / 30%.
-- **Three signal layers** — macro (CSI 300 PE percentile × RSI) × micro (capital flow, catalysts, target upside) × research depth aggressiveness coefficient.
+- **Three signal layers** — macro (CSI 300 PE percentile × RSI) × micro (capital flow, catalysts, target upside) × research-depth aggressiveness coefficient.
 - **Evidence-graded indicators** — every metric tagged `strong / medium / weak`, rendered as badges in both the web UI and the PDF.
 - **AI commentary with a falsification section** — deep mode prompts force the model to write 3 concrete invalidation conditions ("if X happens, your thesis is dead"). Inspired by the Serenity methodology.
+- **Transaction-log-backed positions** — buy/sell writes a row; weighted-avg cost auto-computed; same-day liquidation-then-rebuy keeps the realized P/L via ghost records; you can backfill history and replay to overwrite the snapshot.
+- **5-category risk inbox** — every visit to *My* scans your holdings for `release / forecast / reduction / goodwill / fund_outflow` triggers and surfaces a top banner.
 - **Local-first** — runs on `127.0.0.1`, your watchlist never leaves your machine. Phone-on-same-WiFi access supported.
 - **Pretty PDF reports** — three-tier allocation table side-by-side, evidence badges, capital signal panel, catalyst timeline, institutional ratings + earnings trend + recent news for deep dives.
 
@@ -122,8 +136,29 @@ See [README.zh-CN.md](./README.zh-CN.md) for the full design doc (the project do
 | Industry PE | CNINFO via akshare | — | — |
 | Catalysts (announcements) | EM `np-anotice-stock` | — | — |
 | Goodwill ratio | EM F10 `ZcfzbAjaxNew` | — | — |
+| Northbound | EM `stock_hsgt_individual_detail_em` | — | — |
+| Indices (review) | Sina `sinajs` | — | — |
+| Breadth (review) | akshare `stock_market_activity_legu` | — | — |
+| Sectors (review) | akshare `stock_board_industry_summary_ths` (THS) | — | — |
+| Limit-up pool (review + screener) | akshare `stock_zt_pool_em` | — | — |
+| Earnings warnings (risk + screener) | akshare `stock_yjyg_em` | — | — |
+| Restricted release (risk) | akshare `stock_restricted_release_detail_em` | — | — |
 
 All sources are public market data. No login, no API key required (except your own LLM key for AI commentary).
+
+## 💾 Local storage
+
+Everything lives in one SQLite file: `.cache/holdings.db`.
+
+```
+holdings       — portfolio + watchlist (watchlist ⊇ portfolio invariant)
+transactions   — buy/sell rows as ground truth
+dashboards     — 30-day review snapshots (incl. AI one-liner)
+risk_scans     — risk inbox snapshots
+shared_reports — share tokens (30-day expiry)
+```
+
+`.cache/` is gitignored; deleting it resets state.
 
 ## ⚠️ Disclaimer
 
