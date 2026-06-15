@@ -8,19 +8,35 @@
 <!-- GSAP Core + ScrollTo plugin -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollToPlugin.min.js"></script>
+<!-- 轻量金融图表（35KB） -->
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
   gsap.registerPlugin(ScrollToPlugin);
 </script>
 </head>
 
 <body>
-<!-- ── 动态光晕背景（参考 OpenAI Prism 风格） ── -->
+<!-- 光晕背景（结果页会通过 .results-shown 隐藏） -->
 <div class="bg-orbs" aria-hidden="true">
   <span class="orb orb-1"></span>
   <span class="orb orb-2"></span>
   <span class="orb orb-3"></span>
   <span class="orb orb-4"></span>
   <span class="orb-grain"></span>
+</div>
+
+<!-- 「上涨」语义微粒：从底部缓缓上升的小三角，全页通用 -->
+<div class="rise-bg" aria-hidden="true">
+  <span class="rise-particle p-1"></span>
+  <span class="rise-particle p-2"></span>
+  <span class="rise-particle p-3"></span>
+  <span class="rise-particle p-4"></span>
+  <span class="rise-particle p-5"></span>
+  <span class="rise-particle p-6"></span>
+  <span class="rise-particle p-7"></span>
+  <span class="rise-particle p-8"></span>
+  <span class="rise-particle p-9"></span>
+  <span class="rise-particle p-10"></span>
 </div>
 
 <!-- ── Navigation ── -->
@@ -62,6 +78,9 @@
   <div class="nav-tabs">
     <a class="nav-tab active" href="#/allocation" data-view="allocation">资产配置</a>
     <a class="nav-tab"        href="#/diagnose"   data-view="diagnose">诊股</a>
+    <a class="nav-tab"        href="#/my"         data-view="my">我的</a>
+    <a class="nav-tab"        href="#/screener"   data-view="screener">筛选</a>
+    <a class="nav-tab"        href="#/review"     data-view="review">复盘</a>
   </div>
   <div class="nav-spacer"></div>
 </nav>
@@ -121,17 +140,27 @@
     </div>
   </div>
 
-  <!-- ── 诊股视图（单股深度，无资金）── -->
+  <!-- ── 诊股视图（支持多股，并发 5）── -->
   <div class="input-card view-card is-hidden" id="view-diagnose">
     <div class="field-block">
-      <label class="field-label" for="single-stock-input">股票代码（6 位数字）</label>
-      <input id="single-stock-input"
-             class="capital-input"
-             type="text"
-             placeholder="如 600519"
-             maxlength="6"
-             autocomplete="off"
-             oninput="this.value=this.value.replace(/[^0-9]/g,'')">
+      <div class="stocks-label-row">
+        <label class="field-label">股票代码（6 位数字，最多 5 支）</label>
+        <button class="add-stock-btn" id="add-diag-stock-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          添加
+        </button>
+      </div>
+      <div class="stock-rows" id="diag-stock-rows">
+        <div class="stock-row">
+          <input class="stock-input diag-stock-input" type="text"
+            placeholder="如 600519"
+            maxlength="6"
+            oninput="this.value=this.value.replace(/[^0-9]/g,'')">
+          <button class="remove-btn" aria-label="删除" onclick="removeDiagStockRow(this)">−</button>
+        </div>
+      </div>
     </div>
     <div class="form-actions">
       <button class="diagnose-btn" id="diagnose-only-btn">
@@ -140,7 +169,328 @@
           <line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>
         </svg>
       </button>
-      <span class="hint-text">单股深度评分 · 行业对比 · 财报趋势 · 新闻情绪</span>
+      <span class="hint-text">最多 5 支并发深度评分 · 行业对比 · 财报趋势 · AI 三段式点评</span>
+    </div>
+  </div>
+
+  <!-- ── 我的（持仓 + 自选）── -->
+  <div class="input-card view-card is-hidden" id="view-my">
+    <div class="my-toolbar">
+      <div class="my-tabs" id="my-tabs">
+        <button class="my-tab active" data-mytab="watchlist">自选</button>
+        <button class="my-tab"        data-mytab="portfolio">持仓</button>
+      </div>
+      <button class="add-stock-btn" id="my-add-btn">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+        添加
+      </button>
+    </div>
+
+    <!-- 风险预警 Banner（默认隐藏，扫描后有命中才显示）-->
+    <div class="risk-banner is-hidden" id="risk-banner">
+      <div class="risk-banner-icon" aria-hidden="true">!</div>
+      <div class="risk-banner-text">
+        <strong id="risk-banner-count">0</strong> 个风险信号待关注
+        <span class="risk-banner-detail" id="risk-banner-detail"></span>
+      </div>
+      <button class="my-btn-secondary" id="risk-banner-expand">查看详情</button>
+      <button class="risk-banner-dismiss" id="risk-banner-dismiss" title="今日关闭（明日恢复）">×</button>
+    </div>
+
+    <!-- 持仓总资产输入条（仅持仓 tab 显示） -->
+    <div class="my-capital-bar" id="my-capital-bar" style="display:none">
+      <label class="my-capital-label" for="my-capital-input">总资产（含现金）</label>
+      <input id="my-capital-input"
+             class="my-capital-input"
+             type="text"
+             inputmode="numeric"
+             placeholder="如 1,000,000"
+             autocomplete="off">
+      <span class="my-capital-summary" id="my-capital-summary"></span>
+    </div>
+
+    <!-- 持仓汇总三大卡（总市值 / 盈亏 / 仓位）-->
+    <div class="my-stats-grid" id="my-stats-grid" style="display:none">
+      <div class="my-stat-card">
+        <div class="my-stat-label">总市值</div>
+        <div class="my-stat-value" id="stat-market">—</div>
+        <div class="my-stat-sub" id="stat-market-sub">投入 —</div>
+      </div>
+      <div class="my-stat-card" id="stat-pnl-card">
+        <div class="my-stat-label">今日盈亏</div>
+        <div class="my-stat-value" id="stat-pnl">—</div>
+        <div class="my-stat-sub" id="stat-pnl-sub">—</div>
+      </div>
+      <div class="my-stat-card">
+        <div class="my-stat-label">仓位</div>
+        <div class="my-stat-value" id="stat-ratio">—</div>
+        <div class="my-stat-sub" id="stat-cash">现金 —</div>
+      </div>
+    </div>
+
+    <!-- 数据时间戳 -->
+    <div class="my-data-stamp" id="my-data-stamp"></div>
+    <!-- 数据源错误徽章（任一异步加载失败时显示，悬停看原因） -->
+    <div class="my-data-errors" id="my-data-errors"></div>
+
+    <!-- 板块筛选 chips -->
+    <div class="my-chips" id="my-chips"></div>
+
+    <div id="my-list" class="my-list">
+      <!-- 列表由 JS 渲染 -->
+    </div>
+
+    <div class="my-empty" id="my-empty" style="display:none">
+      <div class="my-empty-frame">
+        <div class="my-empty-title">还没有<span id="my-empty-type">自选</span></div>
+        <div class="my-empty-hint">点击右上角「添加」开始记账</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── 添加 / 编辑 弹窗 ── -->
+  <div class="my-modal-overlay is-hidden" id="my-modal-overlay">
+    <div class="my-modal">
+      <div class="my-modal-header">
+        <h3 id="my-modal-title">添加自选</h3>
+        <button class="my-modal-close" id="my-modal-close">×</button>
+      </div>
+      <div class="my-modal-body">
+        <input type="hidden" id="my-form-id">
+        <input type="hidden" id="my-form-type" value="watchlist">
+
+        <div class="field-block">
+          <label class="field-label">股票代码（6 位数字）</label>
+          <input id="my-form-code" class="capital-input" type="text"
+            placeholder="如 600519" maxlength="6"
+            oninput="this.value=this.value.replace(/[^0-9]/g,'')">
+        </div>
+
+        <!-- 仅持仓显示 -->
+        <div class="field-block" id="my-form-portfolio-fields" style="display:none">
+          <div class="my-form-row">
+            <div class="my-form-col">
+              <label class="field-label">成本价（元）</label>
+              <input id="my-form-cost" class="capital-input" type="number" step="0.01" placeholder="如 1800.00">
+            </div>
+            <div class="my-form-col">
+              <label class="field-label">持仓股数</label>
+              <input id="my-form-shares" class="capital-input" type="number" step="100" placeholder="如 100">
+            </div>
+          </div>
+        </div>
+
+        <div class="field-block">
+          <label class="field-label">看好它什么？（可选）</label>
+          <textarea id="my-form-notes" class="my-textarea" rows="3"
+            placeholder="例：ROE 三年稳过 15% / 主力近月净流入 / PE 处历史 30 分位"></textarea>
+        </div>
+
+        <div class="field-block">
+          <label class="field-label">什么情况清仓？（可选）</label>
+          <textarea id="my-form-sell" class="my-textarea" rows="2"
+            placeholder="例：跌破 20 日线 / 季报 ROE 跌破 12% / 商誉占净资产 > 30%"></textarea>
+        </div>
+
+        <div class="field-block">
+          <label class="field-label">想赚多少卖？（可选）</label>
+          <div class="my-form-row">
+            <div class="my-form-col">
+              <input id="my-form-target-price" class="capital-input" type="number" step="0.01" placeholder="目标价（元）">
+            </div>
+            <div class="my-form-col">
+              <input id="my-form-target-pct" class="capital-input" type="number" step="0.5" placeholder="或 涨幅 %">
+            </div>
+          </div>
+        </div>
+
+        <div id="my-form-error" class="my-form-error" style="display:none"></div>
+      </div>
+      <div class="my-modal-footer">
+        <button class="my-btn-secondary" id="my-form-cancel">取消</button>
+        <button class="diagnose-btn" id="my-form-submit">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── 筛选器视图 ── -->
+  <div class="input-card view-card is-hidden" id="view-screener">
+    <div class="screener-intro">
+      <h2 class="screener-intro-title">价值观筛选器</h2>
+      <p class="screener-intro-sub">不做「搜涨停股」「搜热门概念」式选股 — 每个策略都有明确的价值观主张</p>
+    </div>
+    <div class="screener-grid" id="screener-grid">
+      <!-- 策略卡片由 JS 渲染 -->
+    </div>
+    <div class="screener-results-section" id="screener-results-section" style="display:none">
+      <div class="screener-results-head">
+        <div>
+          <div class="screener-results-title" id="screener-results-title"></div>
+          <div class="screener-results-rationale" id="screener-results-rationale"></div>
+        </div>
+        <button class="my-btn-secondary" id="screener-back-btn">返回</button>
+      </div>
+      <div id="screener-results-list">加载中…</div>
+    </div>
+  </div>
+
+  <!-- ── 复盘视图 ── -->
+  <div class="input-card view-card is-hidden" id="view-review">
+    <!-- 日期切换器 -->
+    <div class="review-toolbar">
+      <div class="review-date-bar">
+        <button class="review-arrow" id="review-prev-btn" aria-label="上一日">‹</button>
+        <select class="review-date-select" id="review-date-select"></select>
+        <button class="review-arrow" id="review-next-btn" aria-label="下一日">›</button>
+      </div>
+      <button class="my-btn-secondary" id="review-refresh-btn">强制刷新</button>
+    </div>
+
+    <div id="review-content" class="review-content">
+      <div style="text-align:center;padding:50px;color:#9CA3AF">加载中…</div>
+    </div>
+  </div>
+
+  <!-- ── 风险预警详情弹窗 ── -->
+  <div class="my-modal-overlay is-hidden" id="risk-modal-overlay">
+    <div class="my-modal" style="max-width:640px">
+      <div class="my-modal-header">
+        <h3>风险预警 Inbox</h3>
+        <button class="my-modal-close" id="risk-modal-close">×</button>
+      </div>
+      <div class="my-modal-body">
+        <div id="risk-modal-list">加载中…</div>
+        <div style="margin-top:14px;font-size:12px;color:#9CA3AF;line-height:1.7">
+          数据来源：东方财富解禁明细 · 沪深京证券交易所减持披露 · 业绩预告（最新季度）<br>
+          每日首次访问时扫描一次，<strong style="color:#6B7280">不构成投资建议</strong>
+        </div>
+      </div>
+      <div class="my-modal-footer">
+        <button class="my-btn-secondary" id="risk-modal-cancel">关闭</button>
+        <button class="my-btn-secondary" id="risk-modal-refresh">强制重扫</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── 买入 / 卖出 弹窗 ── -->
+  <div class="my-modal-overlay is-hidden" id="my-trade-overlay">
+    <div class="my-modal">
+      <div class="my-modal-header">
+        <h3 id="my-trade-title">买入</h3>
+        <button class="my-modal-close" id="my-trade-close">×</button>
+      </div>
+      <div class="my-modal-body">
+        <input type="hidden" id="my-trade-code">
+        <input type="hidden" id="my-trade-action">
+
+        <div class="my-trade-stockline">
+          <span class="my-trade-stock-code" id="my-trade-stock-code"></span>
+          <span class="my-trade-stock-name" id="my-trade-stock-name"></span>
+        </div>
+        <div class="my-trade-current" id="my-trade-current"></div>
+
+        <div class="field-block">
+          <label class="field-label" for="my-trade-price">价格（元/股）</label>
+          <input id="my-trade-price" class="capital-input" type="number" step="0.01" placeholder="如 1,800.00">
+        </div>
+
+        <div class="field-block">
+          <label class="field-label" for="my-trade-shares">
+            股数 <span class="my-trade-hint" id="my-trade-shares-hint"></span>
+          </label>
+          <input id="my-trade-shares" class="capital-input" type="number" step="100" placeholder="如 100">
+        </div>
+
+        <div class="my-trade-preview" id="my-trade-preview"></div>
+        <div class="my-form-error" id="my-trade-error" style="display:none"></div>
+      </div>
+      <div class="my-modal-footer">
+        <button class="my-btn-secondary" id="my-trade-cancel">取消</button>
+        <button class="diagnose-btn" id="my-trade-submit">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── 交易流水弹窗 ── -->
+  <div class="my-modal-overlay is-hidden" id="my-tx-overlay">
+    <div class="my-modal" style="max-width:720px">
+      <div class="my-modal-header">
+        <h3>
+          <span id="my-tx-title">交易流水</span>
+          <span class="my-tx-stock" id="my-tx-stock"></span>
+        </h3>
+        <button class="my-modal-close" id="my-tx-close">×</button>
+      </div>
+      <div class="my-modal-body">
+        <input type="hidden" id="my-tx-code">
+
+        <div class="my-tx-state" id="my-tx-state"></div>
+
+        <div class="my-tx-table-wrap">
+          <table class="my-tx-table" id="my-tx-table">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>类型</th>
+                <th>价格</th>
+                <th>股数</th>
+                <th>备注</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="my-tx-tbody"><tr><td colspan="6" class="my-tx-empty">加载中…</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="my-tx-add" id="my-tx-add">
+          <button type="button" class="my-tx-add-toggle" id="my-tx-add-toggle" aria-expanded="false">
+            <span class="my-tx-add-icon" aria-hidden="true">+</span>
+            <span>补录历史交易</span>
+          </button>
+          <div class="my-tx-add-panel">
+            <div class="my-tx-form">
+              <div class="my-tx-form-row">
+                <label class="field-label">日期</label>
+                <input id="my-tx-form-date" class="capital-input" type="date">
+              </div>
+              <div class="my-tx-form-row">
+                <label class="field-label">类型</label>
+                <select id="my-tx-form-action" class="capital-input">
+                  <option value="buy">买入</option>
+                  <option value="sell">卖出</option>
+                </select>
+              </div>
+              <div class="my-tx-form-row">
+                <label class="field-label">价格</label>
+                <input id="my-tx-form-price" class="capital-input" type="number" step="0.01" placeholder="如 12.34">
+              </div>
+              <div class="my-tx-form-row">
+                <label class="field-label">股数</label>
+                <input id="my-tx-form-shares" class="capital-input" type="number" step="100" placeholder="如 100">
+              </div>
+              <div class="my-tx-form-row" style="grid-column:1/-1">
+                <label class="field-label">备注（选填）</label>
+                <input id="my-tx-form-notes" class="capital-input" type="text" placeholder="如 加仓 / 止盈半仓">
+              </div>
+              <div class="my-tx-form-row" style="grid-column:1/-1">
+                <div class="my-form-error" id="my-tx-form-error" style="display:none"></div>
+                <button class="diagnose-btn" id="my-tx-form-submit">补录</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="my-tx-recalc-hint">
+          <strong>从流水重算成本</strong>会按全部流水时间顺序重算成本/持股/已实现盈亏，并覆盖当前持仓快照。
+          若历史不全建议先补录再重算。
+        </div>
+      </div>
+      <div class="my-modal-footer">
+        <button class="my-btn-secondary" id="my-tx-cancel">关闭</button>
+        <button class="diagnose-btn" id="my-tx-recalc">从流水重算成本</button>
+      </div>
     </div>
   </div>
 
