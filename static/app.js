@@ -3184,7 +3184,7 @@ function renderReview(data) {
   const b = p.breadth || {};
   const breadthEmpty = !Object.keys(b).length || (b.up == null && b.down == null);
   const breadthHtml = breadthEmpty
-    ? `<div class="review-meta-row">${fvBadge("akshare stock_market_activity_legu 接口失败", "error", "涨跌家数缺失")}</div>`
+    ? `<div class="review-meta-row">${fvBadge("涨跌家数接口失败", "error", "涨跌家数缺失")}</div>`
     : `
     <div class="review-meta-row">
       <div class="review-meta-group">上涨 <strong class="gain">${b.up ?? "—"}</strong></div>
@@ -3330,7 +3330,7 @@ function renderReview(data) {
       </div>
       ${(lhb.top && lhb.top.length > 0)
         ? `<div class="review-row-list">${lhb.top.map(lhbRow).join("")}</div>`
-        : `<div class="review-empty-cell">${fvBadge("akshare stock_lhb_detail_em 可能失败，或当日盘后 17:30 前数据未发，亦或当日无上榜", "info", "今日暂无龙虎榜数据")}</div>`
+        : `<div class="review-empty-cell">${fvBadge("龙虎榜接口可能失败；当日盘后 17:30 前数据未发；或当日无上榜", "info", "今日暂无龙虎榜数据")}</div>`
       }
     </div>
   `;
